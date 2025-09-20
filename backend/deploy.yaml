@@ -1,0 +1,109 @@
+# Deployment configuration for cloud GPU services
+# Supports Paperspace, RunPod, AWS EC2, etc.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fitdrip-ml-config
+data:
+  # Model configurations
+  CP_VTON_MODEL_PATH: "/app/models/cp_vton/model.pth"
+  HUMAN_PARSER_MODEL_PATH: "/app/models/human_parser/model.pth"
+  
+  # Processing settings
+  MAX_IMAGE_SIZE: "2048"
+  BATCH_SIZE: "1"
+  GPU_MEMORY_FRACTION: "0.8"
+  
+  # API settings
+  MAX_WORKERS: "2"
+  TIMEOUT_SECONDS: "30"
+  
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fitdrip-ml-backend
+  labels:
+    app: fitdrip-ml
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fitdrip-ml
+  template:
+    metadata:
+      labels:
+        app: fitdrip-ml
+    spec:
+      containers:
+      - name: ml-backend
+        image: fitdrip/ml-backend:latest
+        ports:
+        - containerPort: 8000
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "2"
+            nvidia.com/gpu: 1
+          limits:
+            memory: "8Gi"
+            cpu: "4"
+            nvidia.com/gpu: 1
+        env:
+        - name: CUDA_VISIBLE_DEVICES
+          value: "0"
+        - name: PYTHONPATH
+          value: "/app"
+        volumeMounts:
+        - name: model-storage
+          mountPath: /app/models
+        - name: temp-storage
+          mountPath: /app/temp
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 60
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+      volumes:
+      - name: model-storage
+        persistentVolumeClaim:
+          claimName: model-pvc
+      - name: temp-storage
+        emptyDir: {}
+      nodeSelector:
+        accelerator: nvidia-tesla-t4  # or nvidia-rtx-4090, etc.
+        
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fitdrip-ml-service
+spec:
+  selector:
+    app: fitdrip-ml
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 8000
+  type: LoadBalancer
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-pvc
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: fast-ssd
